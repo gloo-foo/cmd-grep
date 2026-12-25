@@ -2,11 +2,10 @@ package command
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"regexp"
+	"strconv"
 
-	"github.com/destel/rill"
 	gloo "github.com/gloo-foo/framework"
 	"github.com/gloo-foo/framework/patterns"
 	errs "github.com/gomatic/go-error"
@@ -28,9 +27,6 @@ type matcher func([]byte) bool
 // predicate reports whether a line should be emitted, after applying -v.
 type predicate func([]byte) bool
 
-// lineNumber is the 1-based ordinal a -n run prefixes to each emitted line.
-type lineNumber uint64
-
 // Grep returns a Command that filters lines matching pattern. pattern is a
 // required positional argument; the remaining options select the match mode.
 //
@@ -42,18 +38,17 @@ type lineNumber uint64
 //   - GrepWord (-w): match only at word boundaries
 //   - GrepLineNumbers (-n): prefix each emitted line with its line number
 //   - GrepCount (-c): emit the count of matching lines instead of the lines
-func Grep(pattern GrepPattern, opts ...any) gloo.Command[[]byte, []byte] {
-	f, rest := fold(opts)
-	gloo.NewParameters[gloo.File, struct{}](rest...)
+func Grep(pattern GrepPattern, options ...Option) gloo.Command[[]byte, []byte] {
+	f := gloo.Configure(Settings{}, options...)
 	match, err := compileMatcher(pattern, f)
 	if err != nil {
-		return failCommand(err)
+		return patterns.Fail[[]byte](err)
 	}
 	return dispatch(f, predicateFor(match, f))
 }
 
 // dispatch selects the command shape implied by the output-changing flags.
-func dispatch(f flags, keep predicate) gloo.Command[[]byte, []byte] {
+func dispatch(f Settings, keep predicate) gloo.Command[[]byte, []byte] {
 	if f.countEnabled {
 		return countCommand(keep)
 	}
@@ -64,7 +59,7 @@ func dispatch(f flags, keep predicate) gloo.Command[[]byte, []byte] {
 }
 
 // predicateFor wraps a matcher with the -v inversion.
-func predicateFor(match matcher, f flags) predicate {
+func predicateFor(match matcher, f Settings) predicate {
 	if f.invertEnabled {
 		return func(line []byte) bool { return !match(line) }
 	}
@@ -73,7 +68,7 @@ func predicateFor(match matcher, f flags) predicate {
 
 // compileMatcher builds the matcher for pattern under f, returning an error only
 // when a regular-expression mode (-E or -w) receives an invalid pattern.
-func compileMatcher(pattern GrepPattern, f flags) (matcher, error) {
+func compileMatcher(pattern GrepPattern, f Settings) (matcher, error) {
 	if expr, ok := regexExpr(pattern, f); ok {
 		return regexMatcher(expr)
 	}
@@ -82,29 +77,33 @@ func compileMatcher(pattern GrepPattern, f flags) (matcher, error) {
 
 // regexExpr renders the regular-expression source for pattern when a regex mode
 // (-w or -E) is active, reporting false when fixed-string matching applies.
-func regexExpr(pattern GrepPattern, f flags) (expression, bool) {
-	switch {
-	case bool(f.wordEnabled):
-		return caseFold(expression(`\b`+regexp.QuoteMeta(string(pattern))+`\b`), f), true
-	case bool(f.extendedEnabled):
-		return caseFold(anchored(expression(pattern), f), f), true
-	default:
+func regexExpr(pattern GrepPattern, f Settings) (expression, bool) {
+	if !bool(f.wordEnabled) && !bool(f.extendedEnabled) {
 		return "", false
 	}
+	expr := expression(pattern)
+	if !f.extendedEnabled {
+		expr = expression(regexp.QuoteMeta(string(pattern)))
+	}
+	return caseFold(bounded(expr, f), f), true
 }
 
-// anchored wraps expr in ^(?:...)$ when -x demands a whole-line match. The
-// non-capturing group binds the anchors to the whole pattern, so an alternation
-// like "ab|cd" must match the entire line rather than just one branch.
-func anchored(expr expression, f flags) expression {
-	if f.wholeLineEnabled {
+// bounded limits where expr can match: the whole line under -x, or else between
+// characters that are not a part of a word under -w. The groups bind the limits
+// to the whole expression, so "ab|cd" has them on both branches.
+func bounded(expr expression, f Settings) expression {
+	switch {
+	case bool(f.wholeLineEnabled):
 		return "^(?:" + expr + ")$"
+	case bool(f.wordEnabled):
+		return `(?:^|\W)(?:` + expr + `)(?:\W|$)`
+	default:
+		return expr
 	}
-	return expr
 }
 
 // caseFold prefixes the case-insensitive flag when -i is active.
-func caseFold(expr expression, f flags) expression {
+func caseFold(expr expression, f Settings) expression {
 	if f.ignoreCaseEnabled {
 		return "(?i)" + expr
 	}
@@ -121,7 +120,7 @@ func regexMatcher(expr expression) (matcher, error) {
 }
 
 // fixedMatcher builds a literal substring (or whole-line) matcher honoring -i.
-func fixedMatcher(pattern GrepPattern, f flags) matcher {
+func fixedMatcher(pattern GrepPattern, f Settings) matcher {
 	needle := foldCase([]byte(pattern), f)
 	test := bytes.Contains
 	if f.wholeLineEnabled {
@@ -131,7 +130,7 @@ func fixedMatcher(pattern GrepPattern, f flags) matcher {
 }
 
 // foldCase lowercases b when -i is active, leaving it untouched otherwise.
-func foldCase(b []byte, f flags) []byte {
+func foldCase(b []byte, f Settings) []byte {
 	if f.ignoreCaseEnabled {
 		return bytes.ToLower(b)
 	}
@@ -140,15 +139,16 @@ func foldCase(b []byte, f flags) []byte {
 
 // countCommand emits a single line: the number of lines satisfying keep.
 func countCommand(keep predicate) gloo.Command[[]byte, []byte] {
-	return patterns.Aggregate(func(lines [][]byte) ([]byte, error) {
-		n := 0
-		for _, line := range lines {
-			if keep(line) {
-				n++
-			}
+	count := patterns.Reduce(0, func(n int, line []byte) int {
+		if keep(line) {
+			return n + 1
 		}
-		return fmt.Appendf(nil, "%d", n), nil
+		return n
 	})
+	return gloo.Pipe(
+		count,
+		patterns.Map(func(n int) ([]byte, error) { return strconv.AppendInt(nil, int64(n), 10), nil }),
+	)
 }
 
 // filterCommand emits each line satisfying keep, unchanged.
@@ -158,26 +158,11 @@ func filterCommand(keep predicate) gloo.Command[[]byte, []byte] {
 
 // lineNumberCommand emits each kept line prefixed with its 1-based line number.
 func lineNumberCommand(keep predicate) gloo.Command[[]byte, []byte] {
-	return gloo.FuncCommand[[]byte, []byte](func(_ context.Context, in gloo.Stream[[]byte]) gloo.Stream[[]byte] {
-		var n lineNumber
-		return gloo.WrapFrom(rill.OrderedFlatMap(in.Chan(), 1, func(line []byte) <-chan rill.Try[[]byte] {
+	return patterns.StatefulFilterMap(func() func([]byte) ([]byte, bool, error) {
+		n := 0
+		return func(line []byte) ([]byte, bool, error) {
 			n++
-			return rill.FromSlice(numbered(n, line, keep), nil)
-		}), in)
-	})
-}
-
-// numbered returns the prefixed line as a one-element slice when kept, else empty.
-func numbered(n lineNumber, line []byte, keep predicate) [][]byte {
-	if !keep(line) {
-		return [][]byte{}
-	}
-	return [][]byte{fmt.Appendf(nil, "%d:%s", n, line)}
-}
-
-// failCommand returns a Command that emits err once, regardless of input.
-func failCommand(err error) gloo.Command[[]byte, []byte] {
-	return gloo.FuncCommand[[]byte, []byte](func(_ context.Context, in gloo.Stream[[]byte]) gloo.Stream[[]byte] {
-		return gloo.WrapFrom(rill.FromSlice[[]byte](nil, err), in)
+			return fmt.Appendf(nil, "%d:%s", n, line), keep(line), nil
+		}
 	})
 }

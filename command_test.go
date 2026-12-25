@@ -1,11 +1,14 @@
 package command_test
 
 import (
+	"context"
 	"errors"
 	"regexp/syntax"
 	"testing"
 
+	gloo "github.com/gloo-foo/framework"
 	"github.com/gloo-foo/testable"
+	"github.com/gloo-foo/testable/assertion"
 	"github.com/gloo-foo/testable/run"
 
 	command "github.com/gloo-foo/cmd-grep"
@@ -302,14 +305,40 @@ func TestGrep_Extended_InvalidPattern(t *testing.T) {
 	}
 }
 
-func TestGrep_UnknownOptionPassesThrough(t *testing.T) {
-	// An argument that is not one of grep's flag types is handed to the
-	// framework's positional classifier and must not disturb matching.
-	lines, err := testable.TestLines(command.Grep("hello", 42), "hello\nworld\n")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+func TestGrepContract(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		input run.Input
+		cmd   gloo.Command[[]byte, []byte]
+		want  []string
+	}{
+		{"-w with -E", "a b\nab\nb\n", command.Grep("a|b", command.GrepWord, command.GrepExtended), []string{"a b", "b"}},
+		{"-w with a sign", "x +y\nx+y\n", command.Grep("+y", command.GrepWord), []string{"x +y"}},
+		{"-w quotes without -E", "a.b\naxb\n", command.Grep("a.b", command.GrepWord), []string{"a.b"}},
+		{"-x wins over -w", "a b\na\n", command.Grep("a", command.GrepWord, command.GrepWholeLine), []string{"a"}},
+		{"-x covers each branch", "ab\nabc\nxcd\ncd\n", command.Grep("ab|cd", command.GrepExtended, command.GrepWholeLine), []string{"ab", "cd"}},
+		{"-c wins over -n", "a\nb\n", command.Grep("a", command.GrepCount, command.GrepLineNumbers), []string{"1"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for range 2 { // a command is reusable
+				got, err := testable.TestLines(tt.cmd, tt.input)
+				assertion.NoError(t, err)
+				assertion.Lines(t, got, tt.want)
+			}
+		})
 	}
-	if len(lines) != 1 || lines[0] != "hello" {
-		t.Fatalf("expected [hello], got %v", lines)
-	}
+}
+
+// The output starts although the input has not ended.
+func TestGrepOutputsEachLineAsItArrives(t *testing.T) {
+	silent := gloo.Generate(t.Context(), func(ctx context.Context, send func([]byte) bool, _ func(error)) {
+		send([]byte("a"))
+		send([]byte("b"))
+		<-ctx.Done()
+	})
+	out := command.Grep("a").Execute(t.Context(), silent)
+	defer out.Discard()
+	first := <-out.Chan()
+	assertion.NoError(t, first.Error)
+	assertion.Equal(t, string(first.Value), "a", "first line")
 }

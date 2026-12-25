@@ -7,9 +7,12 @@ import (
 	command "github.com/gloo-foo/cmd-grep"
 )
 
+// Option is one setting of [Grep].
+type Option = command.Option
+
 // Grep re-exports the constructor.
-func Grep(pattern command.GrepPattern, opts ...any) gloo.Command[[]byte, []byte] {
-	return command.Grep(pattern, opts...)
+func Grep(pattern command.GrepPattern, options ...Option) gloo.Command[[]byte, []byte] {
+	return command.Grep(pattern, options...)
 }
 
 // -i flag: case-insensitive matching

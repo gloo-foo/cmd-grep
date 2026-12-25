@@ -1,5 +1,10 @@
 package command
 
+import gloo "github.com/gloo-foo/framework"
+
+// Option is one setting of [Grep].
+type Option = gloo.Option[Settings]
+
 // grepIgnoreCaseFlag enables case-insensitive matching (-i).
 type grepIgnoreCaseFlag bool
 
@@ -56,8 +61,8 @@ const (
 	GrepNoCount grepCountFlag = false
 )
 
-// flags holds the parsed grep flag set.
-type flags struct {
+// Settings is what the options of one [Grep] call select.
+type Settings struct {
 	ignoreCaseEnabled  grepIgnoreCaseFlag
 	invertEnabled      grepInvertFlag
 	wholeLineEnabled   grepWholeLineFlag
@@ -67,31 +72,23 @@ type flags struct {
 	countEnabled       grepCountFlag
 }
 
-// fold partitions opts: grep's own option values are folded into the flag set,
-// and every other argument is passed through unchanged for the framework's
-// positional classifier.
-func fold(opts []any) (flags, []any) {
-	var f flags
-	rest := make([]any, 0, len(opts))
-	for _, o := range opts {
-		switch v := o.(type) {
-		case grepIgnoreCaseFlag:
-			f.ignoreCaseEnabled = v
-		case grepInvertFlag:
-			f.invertEnabled = v
-		case grepWholeLineFlag:
-			f.wholeLineEnabled = v
-		case grepExtendedFlag:
-			f.extendedEnabled = v
-		case grepWordFlag:
-			f.wordEnabled = v
-		case grepLineNumbersFlag:
-			f.lineNumbersEnabled = v
-		case grepCountFlag:
-			f.countEnabled = v
-		default:
-			rest = append(rest, o)
-		}
-	}
-	return f, rest
-}
+// Configure returns the settings with v in effect.
+func (v grepIgnoreCaseFlag) Configure(s Settings) Settings { s.ignoreCaseEnabled = v; return s }
+
+// Configure returns the settings with v in effect.
+func (v grepInvertFlag) Configure(s Settings) Settings { s.invertEnabled = v; return s }
+
+// Configure returns the settings with v in effect.
+func (v grepWholeLineFlag) Configure(s Settings) Settings { s.wholeLineEnabled = v; return s }
+
+// Configure returns the settings with v in effect.
+func (v grepExtendedFlag) Configure(s Settings) Settings { s.extendedEnabled = v; return s }
+
+// Configure returns the settings with v in effect.
+func (v grepWordFlag) Configure(s Settings) Settings { s.wordEnabled = v; return s }
+
+// Configure returns the settings with v in effect.
+func (v grepLineNumbersFlag) Configure(s Settings) Settings { s.lineNumbersEnabled = v; return s }
+
+// Configure returns the settings with v in effect.
+func (v grepCountFlag) Configure(s Settings) Settings { s.countEnabled = v; return s }
