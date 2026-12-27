@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"regexp/syntax"
+	"slices"
+	"strings"
 	"testing"
 
 	gloo "github.com/gloo-foo/framework"
@@ -214,6 +216,15 @@ func TestGrep_Count(t *testing.T) {
 	}
 	if lines[0] != "2" {
 		t.Errorf("got %q, want %q", lines[0], "2")
+	}
+}
+
+// A count is a decimal number.
+func TestGrep_Count_OfTwoDigits(t *testing.T) {
+	input := run.Input(strings.Repeat("a\n", 12))
+	lines, err := testable.TestLines(command.Grep("a", command.GrepCount), input)
+	if err != nil || !slices.Equal(lines, []string{"12"}) {
+		t.Errorf("got %q, %v, want 12", lines, err)
 	}
 }
 
